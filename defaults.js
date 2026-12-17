@@ -24,6 +24,7 @@
     defaultHidden: false,
     defaultIgnoreDiacritics: false,
     liveUpdate: false,
+    ignoreShareLinks: false,
     defaultExpandCollapsibles: true,
     defaultSweepScrollers: true,
     defaultScanHidden: true,

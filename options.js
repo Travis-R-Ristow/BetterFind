@@ -16,6 +16,7 @@ const fields = {
   defaultHidden: document.getElementById("defaultHidden"),
   defaultIgnoreDiacritics: document.getElementById("defaultIgnoreDiacritics"),
   liveUpdate: document.getElementById("liveUpdate"),
+  ignoreShareLinks: document.getElementById("ignoreShareLinks"),
   defaultExpandCollapsibles: document.getElementById("defaultExpandCollapsibles"),
   defaultSweepScrollers: document.getElementById("defaultSweepScrollers"),
   defaultScanHidden: document.getElementById("defaultScanHidden"),
@@ -65,6 +66,7 @@ function render() {
   fields.defaultHidden.checked = settings.defaultHidden;
   fields.defaultIgnoreDiacritics.checked = settings.defaultIgnoreDiacritics;
   fields.liveUpdate.checked = settings.liveUpdate;
+  fields.ignoreShareLinks.checked = settings.ignoreShareLinks;
   fields.defaultExpandCollapsibles.checked = settings.defaultExpandCollapsibles;
   fields.defaultSweepScrollers.checked = settings.defaultSweepScrollers;
   fields.defaultScanHidden.checked = settings.defaultScanHidden;
@@ -492,6 +494,7 @@ bindField("defaultRegex", fields.defaultRegex, "checked");
 bindField("defaultHidden", fields.defaultHidden, "checked");
 bindField("defaultIgnoreDiacritics", fields.defaultIgnoreDiacritics, "checked");
 bindField("liveUpdate", fields.liveUpdate, "checked");
+bindField("ignoreShareLinks", fields.ignoreShareLinks, "checked");
 bindField("defaultExpandCollapsibles", fields.defaultExpandCollapsibles, "checked");
 bindField("defaultSweepScrollers", fields.defaultSweepScrollers, "checked");
 bindField("defaultScanHidden", fields.defaultScanHidden, "checked");

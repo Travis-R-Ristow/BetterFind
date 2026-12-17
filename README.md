@@ -15,6 +15,7 @@ CSS Custom Highlight API — no DOM mutation, so page layout never breaks.
 - Distinct, configurable highlight colors for all matches vs. the active match
 - Settings page: custom hotkey, colors, theme (auto/light/dark), bar position, default toggles
 - Settings sync across devices via `chrome.storage.sync`
+- Shareable links that reopen the same search on the recipient's page
 
 ## Install (unpacked)
 
@@ -86,6 +87,31 @@ The lists cross-check each other as you type:
 - **Orange** — the patterns overlap (e.g. a wildcard in one list covering a hardcoded URL in
   the other). Always-on wins for the shared URLs, so the always-off entry never applies
   there. Each flagged row names the pattern it collides with.
+
+## Share links
+
+The link button in the bar copies the current page URL with the search appended to the hash:
+
+```
+https://example.com/docs#intro~bf=q=E2E&o=cw&n=3
+```
+
+| Part | Meaning                                                                                  |
+| ---- | ---------------------------------------------------------------------------------------- |
+| `q`  | search text (max 500 characters)                                                         |
+| `o`  | toggles: `c` case, `w` whole word, `r` regex, `a` ignore accents, `h` include hidden     |
+| `d`  | present only when the results came from a Deep Scan: `e` expand, `s` sweep, `h` hidden   |
+| `n`  | active match number                                                                      |
+
+Opening the link runs the search and jumps to that match. A Deep Scan only runs when the
+sender's results came from one.
+
+- The search lives in the hash, so it is never sent to the server.
+- `share.js` runs at `document_start` and strips the search from the URL before the page's
+  own scripts run, so the site sees its normal hash and a reload does not repeat the search.
+- The URL is stripped even when the search is not run (master switch off, site off, or
+  **Ignore shared search links** on in Settings).
+- Without Better Find installed the link opens the page with the extra hash text left in place.
 
 ## Deep Scan
 
@@ -161,6 +187,7 @@ page without such widgets sweeps exactly one container, as it always did.
 - `manifest.json` — MV3 config
 - `defaults.js` — settings schema, URL pattern matching, enable/disable resolution, conflict
   analysis (shared by content script, popup, and options)
+- `share.js` — share link format; captures and strips an incoming link at `document_start`
 - `content.js` — search engine, highlighting, and the find bar UI
 - `content.css` — find bar styling
 - `background.js` — routes the backup command to the page, opens settings

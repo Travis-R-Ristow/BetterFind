@@ -5,6 +5,7 @@
   window.__betterFindLoaded = true;
 
   const API = window.BetterFind;
+  const Share = window.BetterFindShare;
 
   function extensionAlive() {
     return Boolean(chrome.runtime && chrome.runtime.id);
@@ -39,6 +40,13 @@
   const MONACO_MATCH_LIMIT = 5000;
   const CUSTOM_SWEEP_MIN_HEIGHT = 300;
   const CUSTOM_SWEEP_VIEWPORT_RATIO = 0.25;
+  const SHARE_NOTICE_MS = 1400;
+  const PAGE_QUIET_MS = 400;
+  const PAGE_SETTLE_MAX_MS = 4000;
+  const COLLAPSIBLE_LABEL_LENGTH = 40;
+  const REVEAL_ATTRIBUTE = "data-bf-reveal";
+  const REVEAL_DISPLAY = "display";
+  const REVEAL_VISIBILITY = "visibility";
 
   const state = {
     settings: API.DEFAULT_SETTINGS,
@@ -73,6 +81,7 @@
     anim: { raf: null },
     observer: null,
     liveTimer: null,
+    noticeTimer: null,
   };
 
   const ICONS = {
@@ -81,6 +90,7 @@
     close: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg>',
     scan: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="11" cy="11" r="3"/><path d="M15.5 15.5l2.5 2.5"/></svg>',
     gear: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+    share: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.5-1.5"/></svg>',
     eye: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
   };
 
@@ -106,10 +116,13 @@
     return el.getClientRects().length > 0;
   }
 
-  function makeTextFilter(showHidden) {
+  function makeNodeFilter(showHidden) {
     return {
       acceptNode(node) {
-        if (!node.nodeValue || !node.nodeValue.trim()) {
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          return node.tagName === "BR" ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+        }
+        if (!node.nodeValue) {
           return NodeFilter.FILTER_REJECT;
         }
         const parent = node.parentElement;
@@ -123,7 +136,7 @@
         if (parent.closest && parent.closest(".better-find-bar")) {
           return NodeFilter.FILTER_REJECT;
         }
-        if (!showHidden && !isVisible(node)) {
+        if (!showHidden && node.nodeValue.trim() && !isVisible(node)) {
           return NodeFilter.FILTER_REJECT;
         }
         return NodeFilter.FILTER_ACCEPT;
@@ -132,7 +145,11 @@
   }
 
   function collectFromRoot(root, filter, nodes) {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, filter);
+    const walker = document.createTreeWalker(
+      root,
+      NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
+      filter
+    );
     let node;
     while ((node = walker.nextNode())) {
       nodes.push(node);
@@ -144,15 +161,60 @@
     });
   }
 
-  function collectTextNodes(includeHidden, root) {
+  function isInlineLevel(el) {
+    const display = window.getComputedStyle(el).display;
+    return display === "contents" || display.startsWith("inline") || display.startsWith("ruby");
+  }
+
+  function blockAncestor(node, blocks) {
+    const visited = [];
+    let block = null;
+    let el = node.parentElement;
+    while (el && !block) {
+      if (blocks.has(el)) {
+        block = blocks.get(el);
+        break;
+      }
+      visited.push(el);
+      if (!isInlineLevel(el)) {
+        block = el;
+      }
+      el = el.parentElement;
+    }
+    block = block || node.getRootNode();
+    visited.forEach((inline) => blocks.set(inline, block));
+    return block;
+  }
+
+  function collectRuns(includeHidden, root) {
     const base = root || document.body;
     if (!base) {
       return [];
     }
     const showHidden = includeHidden || state.options.hidden;
     const nodes = [];
-    collectFromRoot(base, makeTextFilter(showHidden), nodes);
-    return nodes;
+    collectFromRoot(base, makeNodeFilter(showHidden), nodes);
+
+    const blocks = new Map();
+    const runs = [];
+    let run = null;
+    let runBlock = null;
+    for (const node of nodes) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        run = null;
+        continue;
+      }
+      const block = blockAncestor(node, blocks);
+      if (!run || block !== runBlock) {
+        run = { nodes: [], starts: [], text: "" };
+        runBlock = block;
+        runs.push(run);
+      }
+      run.starts.push(run.text.length);
+      run.nodes.push(node);
+      run.text += node.nodeValue;
+    }
+    return runs.filter((candidate) => candidate.text.trim());
   }
 
   function escapeRegex(text) {
@@ -180,7 +242,7 @@
   function buildRegex(query, literal) {
     const opts = state.options;
     const source = opts.diacritics ? stripDiacritics(query) : query;
-    let pattern = opts.regex && !literal ? source : escapeRegex(source);
+    let pattern = opts.regex && !literal ? source : escapeRegex(source).replace(/\s+/g, "\\s+");
     if (opts.wholeWord && !literal) {
       pattern = `\\b${pattern}\\b`;
     }
@@ -188,44 +250,50 @@
     return new RegExp(pattern, flags);
   }
 
-  function forEachMatch(node, regex, cb) {
-    const text = node.nodeValue;
+  function forEachMatch(run, regex, cb) {
+    const folded = state.options.diacritics ? foldValue(run.text) : null;
+    const haystack = folded ? folded.folded : run.text;
     regex.lastIndex = 0;
-    if (state.options.diacritics) {
-      const { folded, map } = foldValue(text);
-      let match;
-      while ((match = regex.exec(folded)) !== null) {
-        if (match[0].length === 0) {
-          regex.lastIndex++;
-          continue;
-        }
-        const start = map[match.index];
-        const end = map[match.index + match[0].length];
-        if (end > start) {
-          cb(start, end - start);
-        }
-      }
-      return;
-    }
     let match;
-    while ((match = regex.exec(text)) !== null) {
+    while ((match = regex.exec(haystack)) !== null) {
       if (match[0].length === 0) {
         regex.lastIndex++;
         continue;
       }
-      cb(match.index, match[0].length);
+      const matchEnd = match.index + match[0].length;
+      const start = folded ? folded.map[match.index] : match.index;
+      const end = folded ? folded.map[matchEnd] : matchEnd;
+      if (end > start) {
+        cb(start, end);
+      }
     }
   }
 
-  function rangeForMatch(node, index, length) {
+  function nodeIndexAt(run, position) {
+    let low = 0;
+    let high = run.starts.length - 1;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (run.starts[middle] <= position) {
+        low = middle;
+      } else {
+        high = middle - 1;
+      }
+    }
+    return low;
+  }
+
+  function rangeForMatch(run, start, end) {
+    const first = nodeIndexAt(run, start);
+    const last = nodeIndexAt(run, end - 1);
     const range = document.createRange();
-    range.setStart(node, index);
-    range.setEnd(node, index + length);
+    range.setStart(run.nodes[first], start - run.starts[first]);
+    range.setEnd(run.nodes[last], end - run.starts[last]);
     return range;
   }
 
   function isConnected(range) {
-    return range && range.startContainer && range.startContainer.isConnected;
+    return Boolean(range) && !range.collapsed && range.startContainer.isConnected;
   }
 
   function clearHighlights() {
@@ -263,10 +331,9 @@
       return;
     }
 
-    const nodes = collectTextNodes();
-    for (const node of nodes) {
-      forEachMatch(node, regex, (index, length) => {
-        state.matches.push(rangeForMatch(node, index, length));
+    for (const run of collectRuns()) {
+      forEachMatch(run, regex, (start, end) => {
+        state.matches.push(rangeForMatch(run, start, end));
         state.anchors.push(null);
       });
     }
@@ -517,12 +584,16 @@
     }
   }
 
-  function isHidden(el) {
-    if (el.hasAttribute("hidden") || el.getAttribute("aria-hidden") === "true") {
-      return true;
-    }
+  function renderBlockers(el) {
     const style = window.getComputedStyle(el);
-    return style.display === "none" || style.visibility === "hidden";
+    const blockers = [];
+    if (style.display === "none") {
+      blockers.push(REVEAL_DISPLAY);
+    }
+    if (style.visibility === "hidden" || style.visibility === "collapse") {
+      blockers.push(REVEAL_VISIBILITY);
+    }
+    return blockers;
   }
 
   function withFocusGuard(fn) {
@@ -574,16 +645,17 @@
         }
         reopenControllingToggles(el);
       }
-      if (isHidden(el)) {
-        el.setAttribute("data-bf-reveal", "");
+      const blockers = renderBlockers(el);
+      if (blockers.length) {
+        el.setAttribute(REVEAL_ATTRIBUTE, blockers.join(" "));
       }
       el = el.parentElement;
     }
   }
 
   function restoreRevealed() {
-    document.querySelectorAll("[data-bf-reveal]").forEach((el) => {
-      el.removeAttribute("data-bf-reveal");
+    document.querySelectorAll(`[${REVEAL_ATTRIBUTE}]`).forEach((el) => {
+      el.removeAttribute(REVEAL_ATTRIBUTE);
     });
   }
 
@@ -793,9 +865,9 @@
   function findNearestMatch(root, re, centerY) {
     let chosen = null;
     let chosenDist = Infinity;
-    for (const node of collectTextNodes(true, root)) {
-      forEachMatch(node, re, (index, length) => {
-        const range = rangeForMatch(node, index, length);
+    for (const run of collectRuns(true, root)) {
+      forEachMatch(run, re, (start, end) => {
+        const range = rangeForMatch(run, start, end);
         const rect = range.getBoundingClientRect();
         const dist = Math.abs((rect.top + rect.bottom) / 2 - centerY);
         if (dist < chosenDist) {
@@ -1032,7 +1104,11 @@
   }
 
   function anchorPath(node) {
-    let el = node.parentElement;
+    return elementPath(node.parentElement);
+  }
+
+  function elementPath(start) {
+    let el = start;
     let path = "";
     let depth = 0;
     while (el && depth < 4) {
@@ -1066,27 +1142,47 @@
     return el.tagName === "BUTTON" || role === "button" || el.hasAttribute("aria-controls");
   }
 
+  function collapsibleLabel(el) {
+    const source = el.tagName === "DETAILS" ? el.querySelector("summary") : el;
+    const label = el.getAttribute("aria-label") || (source ? source.textContent : "");
+    return label.trim().slice(0, COLLAPSIBLE_LABEL_LENGTH);
+  }
+
+  function collapsibleKey(el) {
+    return (
+      el.getAttribute("aria-controls") || el.id || `${elementPath(el)}::${collapsibleLabel(el)}`
+    );
+  }
+
+  function claimCollapsible(el) {
+    if (el.closest(".better-find-bar")) {
+      return false;
+    }
+    const key = collapsibleKey(el);
+    if (state.deep.expanded.has(key)) {
+      return false;
+    }
+    state.deep.expanded.add(key);
+    return true;
+  }
+
   function expandCollapsibles() {
     let changed = false;
 
-    document.querySelectorAll("details:not([open])").forEach((d) => {
-      if (d.closest(".better-find-bar")) {
+    document.querySelectorAll("details:not([open])").forEach((details) => {
+      if (!claimCollapsible(details)) {
         return;
       }
-      d.open = true;
+      details.open = true;
       changed = true;
     });
 
-    document.querySelectorAll('[aria-expanded="false"]').forEach((el) => {
-      if (state.deep.expanded.has(el) || el.closest(".better-find-bar")) {
+    document.querySelectorAll('[aria-expanded="false"]').forEach((toggle) => {
+      if (!isExpandableToggle(toggle) || !claimCollapsible(toggle)) {
         return;
       }
-      if (!isExpandableToggle(el)) {
-        return;
-      }
-      state.deep.expanded.add(el);
       try {
-        el.click();
+        toggle.click();
         changed = true;
       } catch (e) {
         /* ignore toggles that throw */
@@ -1098,17 +1194,17 @@
 
   function accumulate(regex, scroller, ratio, root) {
     const includeHidden = state.deep.config ? state.deep.config.includeHidden : true;
-    for (const node of collectTextNodes(includeHidden, root)) {
-      const text = node.nodeValue;
-      forEachMatch(node, regex, (index, length) => {
-        const matchText = text.slice(index, index + length);
-        const context = text.slice(Math.max(0, index - 15), index + length + 15);
+    for (const run of collectRuns(includeHidden, root)) {
+      forEachMatch(run, regex, (start, end) => {
+        const matchText = run.text.slice(start, end);
+        const context = run.text.slice(Math.max(0, start - 15), end + 15);
+        const node = run.nodes[nodeIndexAt(run, start)];
         const key = `${anchorPath(node)}::${matchText}::${context}`;
         if (state.deep.seen.has(key)) {
           return;
         }
         state.deep.seen.add(key);
-        state.matches.push(rangeForMatch(node, index, length));
+        state.matches.push(rangeForMatch(run, start, end));
         state.anchors.push({ scroller, ratio, text: matchText });
       });
     }
@@ -1238,7 +1334,7 @@
     state.deep.running = true;
     state.deep.cancel = false;
     state.deep.seen = new Set();
-    state.deep.expanded = new WeakSet();
+    state.deep.expanded = new Set();
     state.deep.config = {
       expandCollapsibles: profile ? profile.expandCollapsibles : state.settings.defaultExpandCollapsibles,
       sweepScrollers: profile ? profile.sweepScrollers : state.settings.defaultSweepScrollers,
@@ -1348,7 +1444,9 @@
 }
 ::highlight(better-find-all){background-color:var(--bf-all-bg,${s.colorAllBg});color:var(--bf-all-text,${s.colorAllText});text-shadow:var(--bf-all-glow,none);}
 ::highlight(better-find-current){background-color:var(--bf-current-bg,${s.colorCurrentBg});color:var(--bf-current-text,${s.colorCurrentText});text-shadow:var(--bf-current-glow,none);}
-[data-bf-reveal]{display:revert !important;visibility:visible !important;opacity:1 !important;}
+[${REVEAL_ATTRIBUTE}~="${REVEAL_DISPLAY}"]{display:revert !important;}
+[${REVEAL_ATTRIBUTE}~="${REVEAL_VISIBILITY}"]{visibility:visible !important;}
+[${REVEAL_ATTRIBUTE}]{opacity:1 !important;}
 ${s.customCss || ""}`;
   }
 
@@ -1373,15 +1471,87 @@ ${s.customCss || ""}`;
     state.bar.classList.add(`better-find-${state.settings.position}`);
   }
 
+  function syncToggleButtons() {
+    Object.keys(state.toggleButtons).forEach((key) => {
+      state.toggleButtons[key].classList.toggle("better-find-active", state.options[key]);
+    });
+  }
+
   function applyDefaultOptions() {
     state.options.caseSensitive = state.settings.defaultCaseSensitive;
     state.options.wholeWord = state.settings.defaultWholeWord;
     state.options.regex = state.settings.defaultRegex;
     state.options.hidden = state.settings.defaultHidden;
     state.options.diacritics = state.settings.defaultIgnoreDiacritics;
-    Object.keys(state.toggleButtons).forEach((key) => {
-      state.toggleButtons[key].classList.toggle("better-find-active", state.options[key]);
-    });
+    syncToggleButtons();
+  }
+
+  function currentSearch() {
+    return {
+      query: state.input.value,
+      options: state.options,
+      deep: state.deepResults ? state.deep.config : null,
+      index: Math.max(0, state.current),
+    };
+  }
+
+  function copyWithSelection(text) {
+    const field = document.createElement("textarea");
+    field.value = text;
+    field.setAttribute("readonly", "");
+    field.style.position = "fixed";
+    field.style.opacity = "0";
+    state.bar.appendChild(field);
+    field.focus();
+    field.select();
+    let copied = false;
+    try {
+      copied = document.execCommand("copy");
+    } catch (e) {
+      copied = false;
+    }
+    field.remove();
+    return copied;
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (e) {
+        return copyWithSelection(text);
+      }
+    }
+    return copyWithSelection(text);
+  }
+
+  function showNotice(text) {
+    if (!state.countEl) {
+      return;
+    }
+    state.countEl.classList.remove("better-find-none");
+    state.countEl.textContent = text;
+    announce(text);
+    if (state.noticeTimer) {
+      clearTimeout(state.noticeTimer);
+    }
+    state.noticeTimer = setTimeout(() => {
+      state.noticeTimer = null;
+      updateCount();
+    }, SHARE_NOTICE_MS);
+  }
+
+  async function copyShareLink() {
+    if (!state.input.value || state.deep.running) {
+      return;
+    }
+    const copied = await copyText(Share.buildUrl(location.href, currentSearch()));
+    if (!state.bar) {
+      return;
+    }
+    state.input.focus();
+    showNotice(copied ? "link copied" : "copy failed");
   }
 
   function buildBar() {
@@ -1415,6 +1585,7 @@ ${s.customCss || ""}`;
 
     const prevBtn = makeButton(ICONS.prev, "Previous (↑)", () => move(-1), true);
     const nextBtn = makeButton(ICONS.next, "Next (Enter / ↓)", () => move(1), true);
+    const shareBtn = makeButton(ICONS.share, "Copy link to this search", copyShareLink, true);
     const settingsBtn = makeButton(ICONS.gear, "Settings", openOptions, true);
     const closeBtn = makeButton(ICONS.close, "Close (Esc)", close, true);
 
@@ -1473,6 +1644,7 @@ ${s.customCss || ""}`;
       sep2,
       prevBtn,
       nextBtn,
+      shareBtn,
       settingsBtn,
       closeBtn,
       progress,
@@ -1506,12 +1678,21 @@ ${s.customCss || ""}`;
     return bar;
   }
 
-  function open() {
-    const wasOpen = Boolean(state.bar) && state.bar.style.display !== "none";
+  function isBarOpen() {
+    return Boolean(state.bar) && state.bar.style.display !== "none";
+  }
+
+  function showBar() {
+    const wasOpen = isBarOpen();
     if (!state.bar) {
       buildBar();
     }
     state.bar.style.display = "flex";
+    return wasOpen;
+  }
+
+  function open() {
+    const wasOpen = showBar();
     if (!wasOpen) {
       const selected = window.getSelection().toString().trim();
       if (selected) {
@@ -1576,9 +1757,68 @@ ${s.customCss || ""}`;
     state.options.regex = profile.regex;
     state.options.hidden = profile.includeHidden;
     state.options.diacritics = profile.diacritics;
-    Object.keys(state.toggleButtons).forEach((key) => {
-      state.toggleButtons[key].classList.toggle("better-find-active", state.options[key]);
-    });
+    syncToggleButtons();
+  }
+
+  function isShowingShared(shared) {
+    return isBarOpen() && state.input.value === shared.query;
+  }
+
+  async function runSharedDeepScan(shared) {
+    await deepScan(shared.query, shared.deep);
+    if (isShowingShared(shared)) {
+      jumpTo(shared.index);
+    }
+  }
+
+  function runSharedSearch(shared) {
+    cancelDeep();
+    showBar();
+    state.input.value = shared.query;
+    Object.assign(state.options, shared.options);
+    syncToggleButtons();
+    startObserver();
+    if (shared.deep) {
+      runSharedDeepScan(shared);
+      return;
+    }
+    runSearch(shared.query, { keepView: true, index: shared.index });
+    scrollToCurrent();
+  }
+
+  function whenPageLoaded(run) {
+    if (document.readyState === "complete") {
+      run();
+      return;
+    }
+    window.addEventListener("load", run, { once: true });
+  }
+
+  function whenPageSettles(run) {
+    let quietTimer = null;
+    let capTimer = null;
+    const observer = new MutationObserver(() => restartQuietTimer());
+    const finish = () => {
+      observer.disconnect();
+      clearTimeout(quietTimer);
+      clearTimeout(capTimer);
+      run();
+    };
+    const restartQuietTimer = () => {
+      clearTimeout(quietTimer);
+      quietTimer = setTimeout(finish, PAGE_QUIET_MS);
+    };
+    observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true });
+    capTimer = setTimeout(finish, PAGE_SETTLE_MAX_MS);
+    restartQuietTimer();
+  }
+
+  function consumeSharedSearch() {
+    const shared = Share.take();
+    if (!shared || !isActive() || state.settings.ignoreShareLinks) {
+      return;
+    }
+    whenPageLoaded(() => whenPageSettles(() => runSharedSearch(shared)));
   }
 
   function isActive() {
@@ -1590,6 +1830,10 @@ ${s.customCss || ""}`;
 
   function teardown() {
     close();
+    if (state.noticeTimer) {
+      clearTimeout(state.noticeTimer);
+      state.noticeTimer = null;
+    }
     if (state.searchTimer) {
       clearTimeout(state.searchTimer);
       state.searchTimer = null;
@@ -1636,6 +1880,12 @@ ${s.customCss || ""}`;
       teardown();
     }
   }
+
+  Share.subscribe(() => {
+    if (state.loaded) {
+      consumeSharedSearch();
+    }
+  });
 
   window.addEventListener("hashchange", onLocationChange);
   window.addEventListener("popstate", onLocationChange);
@@ -1720,6 +1970,7 @@ ${s.customCss || ""}`;
       if (isActive()) {
         applyDynamicStyle();
       }
+      consumeSharedSearch();
     });
   } catch (e) {
     /* extension context unavailable; stay inert rather than ignore the user's rules */

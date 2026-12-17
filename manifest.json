@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Better Find",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "description": "A professional replacement for Ctrl+F. Searches the full DOM and highlights matches cleanly.",
   "icons": {
     "16": "icons/icon16.png",
@@ -12,6 +12,12 @@
     "service_worker": "background.js"
   },
   "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["share.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    },
     {
       "matches": ["<all_urls>"],
       "js": ["defaults.js", "content.js"],
